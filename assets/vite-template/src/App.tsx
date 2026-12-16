@@ -11,6 +11,10 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  CalendarDays,
+  CircleCheck,
+  CircleDashed,
+  CirclePlay,
   Clock,
   Download,
   EyeOff,
@@ -68,6 +72,7 @@ type PlayerConfig = {
   maskShortcut: string;
   studyNotesShortcut: string;
   isStudyOpen: boolean;
+  isClipDownloadEnabled: boolean;
 };
 type PlaybackProgress = {
   time: number;
@@ -75,6 +80,10 @@ type PlaybackProgress = {
   updatedAt: number;
 };
 type PlaybackProgressMap = Record<string, PlaybackProgress>;
+type LessonStatus =
+  | { kind: "new" }
+  | { kind: "inProgress"; time: number; percent: number | null }
+  | { kind: "finished" };
 type StarItemType = "sentence" | "connectedSpeech" | "vocabulary";
 type StarLessonInfo = {
   id: string;
@@ -164,6 +173,19 @@ function formatTime(seconds: number): string {
   return `${minutes}:${remaining.toString().padStart(2, "0")}`;
 }
 
+// "25 Nov 2026, 5:18 pm" in the viewer's own time zone.
+function formatRecordedAt(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 function getStarTypeLabel(type: StarItemType): string {
   if (type === "connectedSpeech") return "connected speech";
   if (type === "vocabulary") return "vocabulary";
@@ -208,6 +230,7 @@ const DEFAULT_PLAYER_CONFIG: PlayerConfig = {
   maskShortcut: "M",
   studyNotesShortcut: "N",
   isStudyOpen: false,
+  isClipDownloadEnabled: false,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -397,6 +420,10 @@ function readPlayerConfig(): PlayerConfig {
     maskShortcut: normalizeShortcut(stored.maskShortcut, DEFAULT_PLAYER_CONFIG.maskShortcut),
     studyNotesShortcut: normalizeShortcut(stored.studyNotesShortcut, DEFAULT_PLAYER_CONFIG.studyNotesShortcut),
     isStudyOpen: typeof stored.isStudyOpen === "boolean" ? stored.isStudyOpen : DEFAULT_PLAYER_CONFIG.isStudyOpen,
+    isClipDownloadEnabled:
+      typeof stored.isClipDownloadEnabled === "boolean"
+        ? stored.isClipDownloadEnabled
+        : DEFAULT_PLAYER_CONFIG.isClipDownloadEnabled,
   };
 }
 
@@ -459,6 +486,21 @@ function isMediaType(value: unknown): value is MediaType {
   return value === "video" || value === "audio";
 }
 
+const CLIP_PADDING_SECONDS = 0.2;
+
+// Served by the clip-download plugin in vite.config.ts.
+function clipUrl(lesson: Lesson, chunk: LessonChunk): string {
+  const start = Math.max(0, chunk.start - CLIP_PADDING_SECONDS);
+  const end = Math.min(lesson.media.duration || Infinity, chunk.end + CLIP_PADDING_SECONDS);
+  const params = new URLSearchParams({
+    media: lesson.media.path,
+    start: start.toFixed(2),
+    end: end.toFixed(2),
+    name: `${slugify(lesson.media.title, "clip")}-${formatTime(chunk.start).replace(":", "m")}s`,
+  });
+  return `/api/clip?${params}`;
+}
+
 function slugify(value: string, fallback: string): string {
   const slug = value
     .toLowerCase()
@@ -507,6 +549,7 @@ function normalizeLessonIndex(value: unknown): LessonIndexEntry[] {
         source: typeof item.source === "string" ? item.source : undefined,
         target: typeof item.target === "string" ? item.target : undefined,
         description: typeof item.description === "string" ? item.description : undefined,
+        recordedAt: typeof item.recordedAt === "string" ? item.recordedAt : undefined,
       },
     ];
   });
@@ -548,6 +591,7 @@ export default function App() {
   const [studyNotesShortcut, setStudyNotesShortcut] = useState(initialPlayerConfig.studyNotesShortcut);
   const [query, setQuery] = useState("");
   const [isStudyOpen, setIsStudyOpen] = useState(initialPlayerConfig.isStudyOpen);
+  const [isClipDownloadEnabled, setIsClipDownloadEnabled] = useState(initialPlayerConfig.isClipDownloadEnabled);
   const [isVideoPaused, setIsVideoPaused] = useState(true);
   const [playProgress, setPlayProgress] = useState<PlaybackProgressMap>(() => readPlaybackProgress());
   const [starCollections, setStarCollections] = useState<StarCollectionMap>(() => readStarCollections());
@@ -697,6 +741,7 @@ export default function App() {
       maskShortcut,
       studyNotesShortcut,
       isStudyOpen,
+      isClipDownloadEnabled,
     });
   }, [
     speed,
@@ -708,6 +753,7 @@ export default function App() {
     maskShortcut,
     studyNotesShortcut,
     isStudyOpen,
+    isClipDownloadEnabled,
   ]);
 
   useEffect(() => {
@@ -1168,6 +1214,29 @@ export default function App() {
     setSelectedLessonId(entry.id);
   }
 
+  async function deleteLesson(entry: LessonIndexEntry) {
+    if (!window.confirm(`Delete "${entry.title}"?\n\nThis removes its material folder, media and generated files. It can't be undone.`)) {
+      return;
+    }
+    const response = await fetch(`/api/lesson?id=${encodeURIComponent(entry.id)}`, { method: "DELETE" }).catch(
+      () => null,
+    );
+    if (!response?.ok) {
+      window.alert(`Could not delete "${entry.title}". Deleting only works in the dev server.`);
+      return;
+    }
+
+    setCatalog((current) => current.filter((item) => item.id !== entry.id));
+    const { [entry.id]: _removedProgress, ...nextProgress } = readPlaybackProgress();
+    writeStorageValue(PLAY_PROGRESS_STORAGE_KEY, nextProgress);
+    setPlayProgress(nextProgress);
+    setStarCollections((current) => {
+      const { [entry.id]: _removedStars, ...next } = current;
+      writeStorageValue(STAR_COLLECTION_STORAGE_KEY, next);
+      return next;
+    });
+  }
+
   function returnToLibrary() {
     mediaRef.current?.pause();
     const nextUrl = new URL(window.location.href);
@@ -1338,12 +1407,13 @@ export default function App() {
     );
   }
 
-  function getDisplayProgress(entry: LessonIndexEntry): PlaybackProgress | null {
+  function getLessonStatus(entry: LessonIndexEntry): LessonStatus {
     const progress = playProgress[entry.id];
-    if (!progress || progress.time < 1) return null;
+    if (!progress || progress.time < 1) return { kind: "new" };
     const duration = entry.duration ?? progress.duration;
-    if (duration && progress.time >= duration - 1) return null;
-    return progress;
+    if (duration && progress.time >= duration - 1) return { kind: "finished" };
+    const percent = duration ? clamp(Math.floor((progress.time / duration) * 100), 1, 99) : null;
+    return { kind: "inProgress", time: progress.time, percent };
   }
 
   function onTimeUpdate() {
@@ -1466,35 +1536,71 @@ export default function App() {
               <p className="empty-note">No media match the search.</p>
             ) : null}
             {filteredLessons.map((item) => {
-              const progress = getDisplayProgress(item);
+              const status = getLessonStatus(item);
+              const barPercent =
+                status.kind === "finished" ? 100 : status.kind === "inProgress" ? (status.percent ?? 0) : 0;
               return (
-                <button type="button" className="lesson-card" key={item.id} onClick={() => openLesson(item)}>
-                  <span className="lesson-media-icon" aria-hidden="true">
-                    {item.mediaType === "audio" ? <Headphones size={22} /> : <Film size={22} />}
-                  </span>
-                  <span className="lesson-card-body">
-                    <span className="lesson-title">{item.title}</span>
-                    <span className="lesson-meta">
-                      {item.source && item.target ? `${item.source} to ${item.target}` : "Study media"}
-                      {typeof item.duration === "number" ? (
-                        <>
-                          <span aria-hidden="true">/</span>
-                          <Clock size={15} />
-                          {formatTime(item.duration)}
-                        </>
-                      ) : null}
-                      {progress ? (
-                        <>
-                          <span aria-hidden="true">/</span>
-                          <Play size={15} />
-                          Resume {formatTime(progress.time)}
-                        </>
+                <div className="lesson-row" key={item.id}>
+                  <button type="button" className="lesson-card" onClick={() => openLesson(item)}>
+                    <span className="lesson-media-icon" aria-hidden="true">
+                      {item.mediaType === "audio" ? <Headphones size={22} /> : <Film size={22} />}
+                    </span>
+                    <span className="lesson-card-body">
+                      <span className="lesson-title">{item.title}</span>
+                      <span className="lesson-meta">
+                        {item.source && item.target ? `${item.source} to ${item.target}` : "Study media"}
+                        {typeof item.duration === "number" ? (
+                          <>
+                            <span aria-hidden="true">/</span>
+                            <Clock size={15} />
+                            {formatTime(item.duration)}
+                          </>
+                        ) : null}
+                        {item.recordedAt && formatRecordedAt(item.recordedAt) ? (
+                          <>
+                            <span aria-hidden="true">/</span>
+                            <CalendarDays size={15} />
+                            {formatRecordedAt(item.recordedAt)}
+                          </>
+                        ) : null}
+                      </span>
+                      {item.description ? <span className="lesson-description">{item.description}</span> : null}
+                      <span className={`lesson-status status-${status.kind}`}>
+                        {status.kind === "new" ? (
+                          <>
+                            <CircleDashed size={15} />
+                            Not started
+                          </>
+                        ) : status.kind === "finished" ? (
+                          <>
+                            <CircleCheck size={15} />
+                            Finished
+                          </>
+                        ) : (
+                          <>
+                            <CirclePlay size={15} />
+                            {status.percent !== null ? `${status.percent}% · ` : ""}Resume {formatTime(status.time)}
+                          </>
+                        )}
+                      </span>
+                      {status.kind !== "new" ? (
+                        <span className="lesson-progress-track" aria-hidden="true">
+                          <span className="lesson-progress-fill" style={{ width: `${barPercent}%` }} />
+                        </span>
                       ) : null}
                     </span>
-                    {item.description ? <span className="lesson-description">{item.description}</span> : null}
-                  </span>
-                  <Play size={18} className="lesson-open-icon" aria-hidden="true" />
-                </button>
+                    <Play size={18} className="lesson-open-icon" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="lesson-delete"
+                    onClick={() => void deleteLesson(item)}
+                    aria-label={`Delete ${item.title}`}
+                    title="Delete from library"
+                  >
+                    <Trash2 size={17} />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -1706,7 +1812,9 @@ export default function App() {
                 return (
                   <div
                     key={chunk.id}
-                    className={`lyric-row${isActive ? " playing" : ""}${isSelected ? " selected" : ""}`}
+                    className={`lyric-row${isActive ? " playing" : ""}${isSelected ? " selected" : ""}${
+                      isClipDownloadEnabled ? " with-clip" : ""
+                    }`}
                   >
                     <button
                       type="button"
@@ -1727,6 +1835,17 @@ export default function App() {
                         <span>{chunk.translation || "待翻译"}</span>
                       </span>
                     </button>
+                    {isClipDownloadEnabled ? (
+                      <a
+                        className="star-button"
+                        href={clipUrl(lesson, chunk)}
+                        download
+                        aria-label="Download this clip"
+                        title="Download this clip"
+                      >
+                        <Download size={17} />
+                      </a>
+                    ) : null}
                     <button
                       type="button"
                       className={`star-button${isStarred ? " active" : ""}`}
@@ -1974,6 +2093,14 @@ export default function App() {
                 onChange={(event) => setShouldUnmaskOnPause(event.target.checked)}
               />
               <span>Unmask subtitles while video is paused</span>
+            </label>
+            <label className="setting-toggle">
+              <input
+                type="checkbox"
+                checked={isClipDownloadEnabled}
+                onChange={(event) => setIsClipDownloadEnabled(event.target.checked)}
+              />
+              <span>Show a download button for each sentence's clip</span>
             </label>
 
             <div className="shortcut-list" aria-label="Keyboard shortcuts">

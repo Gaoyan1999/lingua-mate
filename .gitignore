@@ -23,3 +23,7 @@ transcription_chunks.json
 assets/vite-template/data/lesson.json
 assets/vite-template/public/data/
 assets/vite-template/public/media/
+
+# Python env for the meeting pipeline
+.venv/
+__pycache__/

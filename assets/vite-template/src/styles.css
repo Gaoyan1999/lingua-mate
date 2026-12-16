@@ -81,9 +81,12 @@ select:focus-visible,
   width: min(1180px, 100%);
 }
 
+/* Header stays put; only the list scrolls. */
 .library-stage {
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
+  height: 100%;
 }
 
 .library-header {
@@ -99,8 +102,45 @@ select:focus-visible,
 
 .lesson-grid {
   display: grid;
+  align-content: start;
   gap: 10px;
-  padding-bottom: 18px;
+  /* Room for the focus outline, which a scroll area would clip. */
+  padding: 4px 4px 18px;
+  overflow-y: auto;
+}
+
+.lesson-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.lesson-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.45;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+}
+
+.lesson-row:hover .lesson-delete,
+.lesson-delete:focus-visible {
+  opacity: 1;
+}
+
+.lesson-delete:hover {
+  background: var(--red-soft);
+  color: var(--red);
 }
 
 .lesson-card {
@@ -175,6 +215,42 @@ select:focus-visible,
 .lesson-description {
   color: var(--muted-strong);
   line-height: 1.45;
+}
+
+.lesson-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.lesson-status.status-inProgress {
+  color: var(--red);
+}
+
+.lesson-status.status-finished {
+  color: #3ecf8e;
+}
+
+.lesson-progress-track {
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--panel-strong);
+}
+
+.lesson-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--red);
+}
+
+.status-finished + .lesson-progress-track .lesson-progress-fill {
+  background: #3ecf8e;
 }
 
 .lesson-stage {
@@ -771,6 +847,10 @@ audio {
   overflow-wrap: anywhere;
   color: var(--muted-strong);
   line-height: 1.45;
+}
+
+.lyric-row.with-clip {
+  grid-template-columns: minmax(0, 1fr) 36px 36px;
 }
 
 .star-button {

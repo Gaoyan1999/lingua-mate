@@ -38,6 +38,7 @@ export interface LessonIndexEntry {
   source?: string;
   target?: string;
   description?: string;
+  recordedAt?: string;
 }
 
 export interface LessonIndex {

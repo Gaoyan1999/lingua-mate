@@ -20,6 +20,7 @@ import enrich_lesson_with_codex
 import fill_lesson_with_codex
 import download_bilibili
 import download_youtube
+import download_spotify
 
 
 class PrepareMediaTests(unittest.TestCase):
@@ -626,6 +627,89 @@ class DownloadYouTubeTests(unittest.TestCase):
         self.assertEqual(options["merge_output_format"], "mp4")
         self.assertTrue(options["quiet"])
         self.assertTrue(options["skip_download"])
+
+
+SPOTIFY_FEED = b"""<?xml version="1.0"?>
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+  <item>
+    <title>Other Episode</title>
+    <pubDate>Tue, 15 Dec 2026 10:00:00 +0000</pubDate>
+    <itunes:duration>12:00</itunes:duration>
+    <enclosure url="https://cdn.example.com/other.mp3" type="audio/mpeg"/>
+  </item>
+  <item>
+    <title>A New, Fragile Coalition</title>
+    <pubDate>Wed, 16 Dec 2026 10:45:00 +0000</pubDate>
+    <itunes:duration>1918</itunes:duration>
+    <enclosure url="https://cdn.example.com/coalition.mp3?x=1" type="audio/mpeg"/>
+  </item>
+</channel></rss>"""
+
+
+class DownloadSpotifyTests(unittest.TestCase):
+    def test_classify_accepts_episode_urls(self):
+        episode_id = "76znOJr6u4B05it7NiZXxd"
+        for url in [
+            f"https://open.spotify.com/episode/{episode_id}?si=abc",
+            f"https://open.spotify.com/intl-zh/episode/{episode_id}",
+            f"https://open.spotify.com/embed/episode/{episode_id}",
+        ]:
+            parsed = download_spotify.classify_spotify_url(url)
+            self.assertEqual(parsed.episode_id, episode_id)
+            self.assertEqual(parsed.url, f"https://open.spotify.com/episode/{episode_id}")
+
+    def test_classify_rejects_shows_and_other_sites(self):
+        for url in [
+            "https://open.spotify.com/show/3IM0lmZxpFAY7CwMuv9H4g",
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "https://example.com/episode/76znOJr6u4B05it7NiZXxd",
+        ]:
+            with self.assertRaises(ValueError):
+                download_spotify.classify_spotify_url(url)
+
+    def test_parse_embed_page_reads_episode_and_show(self):
+        entity = {
+            "type": "episode",
+            "title": "A New, Fragile Coalition",
+            "subtitle": "The Daily",
+            "releaseDate": {"isoString": "2026-12-16T10:45:00Z"},
+            "duration": 1918511,
+        }
+        html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(
+            {"props": {"pageProps": {"state": {"data": {"entity": entity}}}}}
+        ) + "</script>"
+
+        episode = download_spotify.parse_embed_page(html, "id")
+
+        self.assertEqual(episode.title, "A New, Fragile Coalition")
+        self.assertEqual(episode.show, "The Daily")
+        self.assertAlmostEqual(episode.duration, 1918.511)
+
+    def test_match_episode_by_title(self):
+        episode = download_spotify.SpotifyEpisode("id", "A new fragile coalition!", "The Daily", "", None)
+
+        match = download_spotify.match_episode(episode, download_spotify.parse_feed(SPOTIFY_FEED))
+
+        self.assertEqual(match.audio_url, "https://cdn.example.com/coalition.mp3?x=1")
+
+    def test_match_episode_by_release_day_and_length(self):
+        episode = download_spotify.SpotifyEpisode("id", "Renamed on Spotify", "The Daily", "2026-12-16T10:45:00Z", 1950.0)
+
+        match = download_spotify.match_episode(episode, download_spotify.parse_feed(SPOTIFY_FEED))
+
+        self.assertEqual(match.title, "A New, Fragile Coalition")
+
+    def test_match_episode_returns_none_without_match(self):
+        episode = download_spotify.SpotifyEpisode("id", "Spotify Only", "The Daily", "2026-12-01T00:00:00Z", 100.0)
+
+        self.assertIsNone(download_spotify.match_episode(episode, download_spotify.parse_feed(SPOTIFY_FEED)))
+
+    def test_parse_duration_and_audio_suffix(self):
+        self.assertEqual(download_spotify.parse_duration("1:02:03"), 3723)
+        self.assertEqual(download_spotify.parse_duration("12:00"), 720)
+        self.assertIsNone(download_spotify.parse_duration("soon"))
+        self.assertEqual(download_spotify.audio_suffix("https://cdn.example.com/a.m4a?x=1", ""), ".m4a")
+        self.assertEqual(download_spotify.audio_suffix("https://cdn.example.com/play", "audio/mpeg"), ".mp3")
 
 
 if __name__ == "__main__":
