@@ -1,6 +1,6 @@
 ---
 name: lingua-mate
-description: Generate a local Vite language-learning webpage from an English video or podcast. Use when the user wants local English media processed into pause-based English subtitles, Chinese translation, read-through notes, and advanced vocabulary explanations.
+description: Generate a local Vite language-learning webpage from an English video, podcast, or meeting recording. Use when the user wants local English media, a Bilibili/YouTube video, a Spotify podcast episode, or their own meeting/small-talk recording processed into English subtitles, Chinese translation, read-through notes, and vocabulary explanations.
 ---
 
 # Lingua Mate
@@ -12,6 +12,10 @@ Turn a local English video or podcast into a Vite study player with Chinese subt
 Use this skill when the user provides or references a local English media file and wants a Chinese-output webpage for language learning. V1 is designed for 5-30 minute videos or podcasts.
 
 If the user provides a Bilibili URL instead of a local file, ask for the learner's English level as early as possible, before validating the URL in detail or starting any download. Then confirm it is a concrete `/video/BV...` or `/video/av...` link and continue with the normal media pipeline.
+
+If the user provides a Spotify podcast episode URL, ask for the learner's English level first, the same way as for Bilibili and YouTube. Then confirm it is a concrete `https://open.spotify.com/episode/...` link (show, playlist, and album links are not supported) and continue with the normal media pipeline.
+
+If the user gives their own recording of a work meeting or small talk (not a video or podcast), use the [Meeting Recordings](#meeting-recordings) flow instead of the steps below.
 
 If the user provides a YouTube URL instead of a local file, ask for the learner's English level as early as possible, before validating the URL in detail or starting any download. Then confirm it is a concrete watch, `youtu.be`, Shorts, embed, or live video link and continue with the normal media pipeline.
 
@@ -33,8 +37,8 @@ Do not require cloud transcription or runtime AI calls from the generated webpag
 This skill should run as an automatic local pipeline. Given an English video or podcast, the agent should:
 
 1. Ask the user for the learner's English level if it was not already provided. This is the first user input to collect after receiving the media source, including Bilibili and YouTube links. Keep the question simple: "What's your English level? You can answer beginner, intermediate, advanced, or tell me your test/school level." Also accept CEFR labels such as `A2`, `B1`, `B2`, or `C1` if the user provides them. Stop and wait for the user's answer before detailed URL validation, any download, transcription, translation, `readThrough`, or `vocabulary` work; do not infer a default level.
-2. Determine whether the source material is a local file, a concrete Bilibili video link, or a concrete YouTube video link.
-3. If it is a Bilibili or YouTube link, download it into a local folder named after the video.
+2. Determine whether the source material is a local file, a concrete Bilibili video link, a concrete YouTube video link, or a concrete Spotify episode link.
+3. If it is a Bilibili, YouTube, or Spotify link, download it into a local folder named after the video or episode.
 4. Extract and split the transcript locally.
 5. Fill English-to-Chinese translations and learning notes with `scripts/fill_lesson_with_codex.py`, passing the confirmed learner level with `--learner-level`.
 6. Save the translated result as JSON in the generated material folder.
@@ -75,6 +79,14 @@ The resource folder should contain the original video or podcast file plus final
    ```
 
    The downloader supports concrete `/video/BV...` and `/video/av...` links. It rejects search, channel, list, and bangumi pages in v1. If the link has `?p=N`, that part is downloaded; otherwise page 1 is used. For higher-quality restricted videos, pass `--sessdata "$BILIBILI_SESSDATA"` or set the environment variable.
+
+   For Spotify:
+
+   ```bash
+   pnpm spotify -- "https://open.spotify.com/episode/..." --output-root /Users/daniel/tools/test-lingua-mate/materials
+   ```
+
+   Spotify streams are DRM-protected, so the downloader does not download from Spotify. It reads the episode and show names from Spotify's public embed page, finds the show's RSS feed through the Apple Podcasts search API, and downloads the matching episode as audio. If it reports that it cannot find the feed or the episode, the show is probably Spotify-only; tell the user, or pass `--feed <rss-url>` if the user knows the feed. The episode audio may include ads that the Spotify version does not.
 
    For YouTube:
 
@@ -139,7 +151,7 @@ The resource folder should contain the original video or podcast file plus final
    ```
 
    This updates `/Users/daniel/tools/test-lingua-mate/registry.json`, exposes it as `assets/vite-template/public/data/registry.json`, links the Library item under `assets/vite-template/public/data/lessons/<lesson-id>.json`, and keeps `assets/vite-template/public/data/lesson.json` as the latest Library fallback. `assets/vite-template/public/data/lessons.json` is only a compatibility link to the same registry. Copy or symlink media into `assets/vite-template/public/media/`. Keep media paths relative to the Vite public root, such as `/media/source.mp4`.
-10. After final JSON is validated and linked, delete intermediate files unless the user asked to keep them. Remove generated working folders/files such as `ai_batches/`, `ai_filled/`, `.lingua-mate-work/`, extracted `audio.wav`, Whisper scratch output, Bilibili `.m4s` fragments, and youtube-dl partial files. Keep the original media file, final `lesson.json`, `chunks.json` when useful for reruns, transcript exports explicitly requested by the user, and linked template data.
+10. After final JSON is validated and linked, delete intermediate files unless the user asked to keep them. Remove generated working folders/files such as `ai_batches/`, `ai_filled/`, `.lingua-mate-work/`, extracted `audio.wav`, Whisper scratch output, Bilibili `.m4s` fragments, youtube-dl partial files, and Spotify `.part` files. Keep the original media file, final `lesson.json`, `chunks.json` when useful for reruns, transcript exports explicitly requested by the user, and linked template data.
 11. Run the generated page:
 
    ```bash
@@ -148,6 +160,19 @@ The resource folder should contain the original video or podcast file plus final
    ```
 
 For previewing this skill package's bundled template from the repo root, run `pnpm template:install` once and then `pnpm dev`.
+
+## Meeting Recordings
+
+The user records work meetings and small talk they couldn't follow, and studies them at home. This flow does not need a learner level: notes target a Chinese speaker following workplace talk.
+
+1. Ask (once, briefly) whether they want to add `--context` (who/what the talk is about) or `--glossary` (names, product terms). If they say no or don't care, just run it.
+2. Run `pnpm replay "<path>" ["<path>" ...]` (needs `uv sync` once). It transcribes with mlx-whisper, drops unclear sentences, cuts silences, names the lesson from the content, translates with `claude -p --model haiku`, and registers the lesson in the working folder. Pass `--title` only if the user gives one, `--keep-all` to skip cleanup. Use `run_in_background` for recordings over ~30 min.
+3. If it reports untranslated sentences, run the same command again.
+4. Tell them to open `pnpm dev`.
+
+Notes:
+- Use `--model sonnet` if the user says translations are poor.
+- The working folder is `LINGUA_MATE_LIBRARY` or `/Users/daniel/tools/test-lingua-mate`. Recordings keep `raw/<file-name>/original.*`, `whisper.json`, and `meta.json` there for reruns; the lesson goes to `materials/<title-slug>/`. These are private recordings. Never commit them.
 
 ## Library JSON Shape
 
@@ -179,11 +204,14 @@ The working-folder `registry.json` Library index should be:
       "mediaType": "video",
       "duration": 123,
       "source": "English",
-      "target": "Chinese"
+      "target": "Chinese",
+      "recordedAt": "2026-12-15T05:43:57Z"
     }
   ]
 }
 ```
+
+`recordedAt` is optional; meeting recordings set it and the Library shows it.
 
 ## Content Guidance
 

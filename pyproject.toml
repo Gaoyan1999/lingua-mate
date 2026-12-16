@@ -1,0 +1,11 @@
+[project]
+name = "lingua-mate"
+version = "0.1.0"
+description = "Turn English media or meeting recordings into an English/Chinese study page"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "mlx-whisper>=0.4.3",
+]
+
+[tool.uv]
+package = false
